@@ -15,6 +15,7 @@ import * as invoiceModel from '../models/invoice.model.js';
 import * as orderChatModel from '../models/orderChat.model.js';
 import { isAuthenticated } from '../middlewares/auth.mdw.js';
 import { sendMail } from '../utils/mailer.js';
+import { getProductStatus } from '../utils/productStatus.js';
 import db from '../utils/db.js';
 import multer from 'multer';
 import path from 'path';
@@ -147,29 +148,17 @@ router.get('/detail', async (req, res) => {
     return res.status(404).render('404', { message: 'Product not found' });
   }
   console.log('Product details:', product);
-  // Determine product status
+  // Auto-close auction if time expired and not yet closed
   const now = new Date();
   const endDate = new Date(product.end_at);
-  let productStatus = 'ACTIVE';
-  
-  // Auto-close auction if time expired and not yet closed
   if (endDate <= now && !product.closed_at && product.is_sold === null) {
     // Update closed_at to mark auction end time
     await productModel.updateProduct(productId, { closed_at: endDate });
     product.closed_at = endDate; // Update local object
   }
-  
-  if (product.is_sold === true) {
-    productStatus = 'SOLD';
-  } else if (product.is_sold === false) {
-    productStatus = 'CANCELLED';
-  } else if ((endDate <= now || product.closed_at) && product.highest_bidder_id) {
-    productStatus = 'PENDING';
-  } else if (endDate <= now && !product.highest_bidder_id) {
-    productStatus = 'EXPIRED';
-  } else if (endDate > now && !product.closed_at) {
-    productStatus = 'ACTIVE';
-  }
+
+  // Determine product status
+  const productStatus = getProductStatus(product);
 
   // Authorization check: Non-ACTIVE products can only be viewed by seller or highest bidder
   if (productStatus !== 'ACTIVE') {
@@ -932,36 +921,6 @@ router.get('/bid-history/:productId', async (req, res) => {
     console.error('Get bid history error:', error);
     res.status(500).json({ success: false, message: 'Unable to load bidding history' });
   }
-  const result = await productModel.findByProductId(productId);
-  const relatedProducts = await productModel.findRelatedProducts(productId);
-  const product = {
-    thumbnail: result[0].thumbnail,
-    sub_images: result.reduce((acc, curr) => {
-      if (curr.img_link) {
-        acc.push(curr.img_link);
-      }
-      return acc;
-    }, []),
-    id: result[0].id,
-    name: result[0].name,
-    starting_price: result[0].starting_price,
-    current_price: result[0].current_price,
-    seller_id: result[0].seller_id,
-    seller_fullname: result[0].seller_name,
-    seller_rating: result[0].seller_rating_plus / (result[0].seller_rating_plus + result[0].seller_rating_minus),
-    seller_member_since: new Date(result[0].seller_created_at).getFullYear(),
-    buy_now_price: result[0].buy_now_price,
-    seller_id: result[0].seller_id,
-    hightest_bidder_id: result[0].highest_bidder_id,
-    bidder_name: result[0].bidder_name,
-    category_name: result[0].category_name,
-    bid_count: result[0].bid_count,
-    created_at: result[0].created_at,
-    end_at: result[0].end_at,
-    description: result[0].description,
-    related_products: relatedProducts
-  }
-  res.render('vwProduct/details', { product });
 });
 
 // ROUTE: COMPLETE ORDER PAGE (For PENDING products)
@@ -980,19 +939,7 @@ router.get('/complete-order', isAuthenticated, async (req, res) => {
   }
   
   // Determine product status
-  const now = new Date();
-  const endDate = new Date(product.end_at);
-  let productStatus = 'ACTIVE';
-  
-  if (product.is_sold === true) {
-    productStatus = 'SOLD';
-  } else if (product.is_sold === false) {
-    productStatus = 'CANCELLED';
-  } else if ((endDate <= now || product.closed_at) && product.highest_bidder_id) {
-    productStatus = 'PENDING';
-  } else if (endDate <= now && !product.highest_bidder_id) {
-    productStatus = 'EXPIRED';
-  }
+  const productStatus = getProductStatus(product);
   
   // Only PENDING products can access this page
   if (productStatus !== 'PENDING') {

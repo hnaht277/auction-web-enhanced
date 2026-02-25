@@ -20,50 +20,62 @@ passport.deserializeUser(async (id, done) => {
   }
 });
 
-// ===================== GOOGLE STRATEGY =====================
-passport.use(new GoogleStrategy({
-  clientID: process.env.GOOGLE_CLIENT_ID,
-  clientSecret: process.env.GOOGLE_CLIENT_SECRET,
-  callbackURL: process.env.GOOGLE_CALLBACK_URL || 'http://localhost:3005/account/auth/google/callback'
-},
-async (accessToken, refreshToken, profile, done) => {
+// ===================== SHARED OAUTH CALLBACK =====================
+/**
+ * Common OAuth callback logic for all providers.
+ * Flow: find by provider → find by email → create new user.
+ * @param {string} provider - OAuth provider name ('google', 'facebook', 'github')
+ * @param {object} profile - OAuth profile object
+ * @param {string} defaultName - Fallback display name (e.g. 'Google User')
+ * @param {function} done - Passport done callback
+ */
+async function oauthCallback(provider, profile, defaultName, done) {
   try {
     // Kiểm tra xem user đã tồn tại chưa
-    let user = await userModel.findByOAuthProvider('google', profile.id);
-    
+    let user = await userModel.findByOAuthProvider(provider, profile.id);
+
     if (user) {
       // User đã tồn tại, đăng nhập
       return done(null, user);
     }
-    
+
     // Kiểm tra email đã tồn tại chưa
     const email = profile.emails && profile.emails[0] ? profile.emails[0].value : null;
     if (email) {
       user = await userModel.findByEmail(email);
       if (user) {
         // Cập nhật OAuth provider cho user hiện có
-        await userModel.addOAuthProvider(user.id, 'google', profile.id);
+        await userModel.addOAuthProvider(user.id, provider, profile.id);
         return done(null, user);
       }
     }
-    
+
     // Tạo user mới
     const newUser = await userModel.add({
-      email: email,
-      fullname: profile.displayName || 'Google User',
+      email: email || `${provider}_${profile.id}@oauth.local`,
+      fullname: profile.displayName || profile.username || defaultName,
       password_hash: null, // OAuth users không cần password
       address: '', // OAuth users chưa có address
       role: 'bidder',
       email_verified: true, // OAuth users đã verify email
-      oauth_provider: 'google',
+      oauth_provider: provider,
       oauth_id: profile.id
     });
-    
+
     done(null, newUser);
   } catch (error) {
     done(error, null);
   }
-}));
+}
+
+// ===================== GOOGLE STRATEGY =====================
+passport.use(new GoogleStrategy({
+  clientID: process.env.GOOGLE_CLIENT_ID,
+  clientSecret: process.env.GOOGLE_CLIENT_SECRET,
+  callbackURL: process.env.GOOGLE_CALLBACK_URL || 'http://localhost:3005/account/auth/google/callback'
+},
+(accessToken, refreshToken, profile, done) => oauthCallback('google', profile, 'Google User', done)
+));
 
 // ===================== FACEBOOK STRATEGY =====================
 passport.use(new FacebookStrategy({
@@ -73,38 +85,8 @@ passport.use(new FacebookStrategy({
   profileFields: ['id', 'displayName', 'name', 'emails'],
   enableProof: true
 },
-async (accessToken, refreshToken, profile, done) => {
-  try {
-    let user = await userModel.findByOAuthProvider('facebook', profile.id);
-    
-    if (user) {
-      return done(null, user);
-    }
-    
-    const email = profile.emails && profile.emails[0] ? profile.emails[0].value : null;
-    if (email) {
-      user = await userModel.findByEmail(email);
-      if (user) {
-        await userModel.addOAuthProvider(user.id, 'facebook', profile.id);
-        return done(null, user);
-      }
-    }
-    
-    const newUser = await userModel.add({
-      email: email || `facebook_${profile.id}@oauth.local`,
-      fullname: profile.displayName || 'Facebook User',
-      password_hash: null, // OAuth users không cần password 
-      address: '',      
-      role: 'bidder',    
-      email_verified: true,
-      oauth_provider: 'facebook',
-      oauth_id: profile.id
-    });
-    done(null, newUser);
-  } catch (error) {
-    done(error, null);
-  }
-}));
+(accessToken, refreshToken, profile, done) => oauthCallback('facebook', profile, 'Facebook User', done)
+));
 
 // ===================== TWITTER STRATEGY =====================
 // DISABLED: Twitter API requires paid subscription ($100/month) for OAuth
@@ -116,37 +98,8 @@ passport.use(new TwitterStrategy({
   callbackURL: process.env.TWITTER_CALLBACK_URL || 'http://localhost:3005/account/auth/twitter/callback',
   includeEmail: true
 },
-async (token, tokenSecret, profile, done) => {
-  try {
-    let user = await userModel.findByOAuthProvider('twitter', profile.id);
-    
-    if (user) {
-      return done(null, user);
-    }
-    
-    const email = profile.emails && profile.emails[0] ? profile.emails[0].value : null;
-    if (email) {
-      user = await userModel.findByEmail(email);
-      if (user) {
-        await userModel.addOAuthProvider(user.id, 'twitter', profile.id);
-        return done(null, user);
-      }
-    }
-    
-    const newUser = await userModel.add({
-      email: email || `twitter_${profile.id}@oauth.local`,
-      fullname: profile.displayName || profile.username || 'Twitter User',
-      password_hash: null,      address: '',      role: 'bidder',
-      email_verified: true,
-      oauth_provider: 'twitter',
-      oauth_id: profile.id
-    });
-    
-    done(null, newUser);
-  } catch (error) {
-    done(error, null);
-  }
-}));
+(token, tokenSecret, profile, done) => oauthCallback('twitter', profile, 'Twitter User', done)
+));
 */
 
 // ===================== GITHUB STRATEGY =====================
@@ -155,36 +108,7 @@ passport.use(new GitHubStrategy({
   clientSecret: process.env.GITHUB_CLIENT_SECRET,
   callbackURL: process.env.GITHUB_CALLBACK_URL || 'http://localhost:3005/account/auth/github/callback'
 },
-async (accessToken, refreshToken, profile, done) => {
-  try {
-    let user = await userModel.findByOAuthProvider('github', profile.id);
-    
-    if (user) {
-      return done(null, user);
-    }
-    
-    const email = profile.emails && profile.emails[0] ? profile.emails[0].value : null;
-    if (email) {
-      user = await userModel.findByEmail(email);
-      if (user) {
-        await userModel.addOAuthProvider(user.id, 'github', profile.id);
-        return done(null, user);
-      }
-    }
-    
-    const newUser = await userModel.add({
-      email: email || `github_${profile.id}@oauth.local`,
-      fullname: profile.displayName || profile.username || 'GitHub User',
-      password_hash: null,      address: '',      role: 'bidder',
-      email_verified: true,
-      oauth_provider: 'github',
-      oauth_id: profile.id
-    });
-    
-    done(null, newUser);
-  } catch (error) {
-    done(error, null);
-  }
-}));
+(accessToken, refreshToken, profile, done) => oauthCallback('github', profile, 'GitHub User', done)
+));
 
 export default passport;

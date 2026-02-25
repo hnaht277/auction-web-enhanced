@@ -1,4 +1,17 @@
 import db from '../utils/db.js';
+import { applySearchCondition } from '../utils/search.js';
+
+// Helper: apply sorting to a query
+function applySorting(query, sort, defaultSort = ['products.end_at', 'asc']) {
+  const sortMap = {
+    'price_asc':  ['products.current_price', 'asc'],
+    'price_desc': ['products.current_price', 'desc'],
+    'newest':     ['products.created_at', 'desc'],
+    'oldest':     ['products.created_at', 'asc'],
+  };
+  const [column, direction] = sortMap[sort] || defaultSort;
+  return query.orderBy(column, direction);
+}
 
 export function findAll() {
   return db('products')
@@ -91,12 +104,6 @@ export function findPage(limit, offset) {
 
 // 1. Hàm tìm kiếm phân trang (Simplified FTS - Search in product name and category)
 export function searchPageByKeywords(keywords, limit, offset, userId, logic = 'or', sort = '') {
-  // Remove accents from keywords for search
-  const searchQuery = keywords.toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '') // Remove diacritics
-    .replace(/đ/g, 'd').replace(/Đ/g, 'D'); // Vietnamese d
-  
   let query = db('products')
     .leftJoin('categories', 'products.category_id', 'categories.id')
     .leftJoin('categories as parent_category', 'categories.parent_id', 'parent_category.id')
@@ -109,27 +116,7 @@ export function searchPageByKeywords(keywords, limit, offset, userId, logic = 'o
     .where('products.end_at', '>', new Date())
     .whereNull('products.closed_at')
     .where((builder) => {
-      const words = searchQuery.split(/\s+/).filter(w => w.length > 0);
-      if (logic === 'and') {
-        // AND logic: all keywords must match
-        // Split words and each word must exist in product name OR category name OR parent category name
-        words.forEach(word => {
-          builder.where(function() {
-            this.whereRaw(`LOWER(remove_accents(products.name)) LIKE ?`, [`%${word}%`])
-              .orWhereRaw(`LOWER(remove_accents(categories.name)) LIKE ?`, [`%${word}%`])
-              .orWhereRaw(`LOWER(remove_accents(parent_category.name)) LIKE ?`, [`%${word}%`]);
-          });
-        });
-      } else {
-        // OR logic: any keyword can match in product name OR category name OR parent category name
-        words.forEach(word => {
-          builder.orWhere(function() {
-            this.whereRaw(`LOWER(remove_accents(products.name)) LIKE ?`, [`%${word}%`])
-              .orWhereRaw(`LOWER(remove_accents(categories.name)) LIKE ?`, [`%${word}%`])
-              .orWhereRaw(`LOWER(remove_accents(parent_category.name)) LIKE ?`, [`%${word}%`]);
-          });
-        });
-      }
+      applySearchCondition(builder, keywords, logic);
     })
     .select(
       'products.*',
@@ -145,31 +132,14 @@ export function searchPageByKeywords(keywords, limit, offset, userId, logic = 'o
       db.raw('watchlists.product_id IS NOT NULL AS is_favorite')
     );
 
-  // Apply sorting
-  if (sort === 'price_asc') {
-    query = query.orderBy('products.current_price', 'asc');
-  } else if (sort === 'price_desc') {
-    query = query.orderBy('products.current_price', 'desc');
-  } else if (sort === 'newest') {
-    query = query.orderBy('products.created_at', 'desc');
-  } else if (sort === 'oldest') {
-    query = query.orderBy('products.created_at', 'asc');
-  } else {
-    // Default: sort by end_at ascending (ending soonest first)
-    query = query.orderBy('products.end_at', 'asc');
-  }
+  // Apply sorting (default: ending soonest first)
+  query = applySorting(query, sort, ['products.end_at', 'asc']);
 
   return query.limit(limit).offset(offset);
 }
 
 // 2. Hàm đếm tổng số lượng (Simplified)
 export function countByKeywords(keywords, logic = 'or') {
-  // Remove accents from keywords for search
-  const searchQuery = keywords.toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd').replace(/Đ/g, 'D');
-  
   return db('products')
     .leftJoin('categories', 'products.category_id', 'categories.id')
     .leftJoin('categories as parent_category', 'categories.parent_id', 'parent_category.id')
@@ -177,26 +147,7 @@ export function countByKeywords(keywords, logic = 'or') {
     .where('products.end_at', '>', new Date())
     .whereNull('products.closed_at')
     .where((builder) => {
-      const words = searchQuery.split(/\s+/).filter(w => w.length > 0);
-      if (logic === 'and') {
-        // AND logic: all keywords must match
-        words.forEach(word => {
-          builder.where(function() {
-            this.whereRaw(`LOWER(remove_accents(products.name)) LIKE ?`, [`%${word}%`])
-              .orWhereRaw(`LOWER(remove_accents(categories.name)) LIKE ?`, [`%${word}%`])
-              .orWhereRaw(`LOWER(remove_accents(parent_category.name)) LIKE ?`, [`%${word}%`]);
-          });
-        });
-      } else {
-        // OR logic: any keyword can match in product name OR category name OR parent category name
-        words.forEach(word => {
-          builder.orWhere(function() {
-            this.whereRaw(`LOWER(remove_accents(products.name)) LIKE ?`, [`%${word}%`])
-              .orWhereRaw(`LOWER(remove_accents(categories.name)) LIKE ?`, [`%${word}%`])
-              .orWhereRaw(`LOWER(remove_accents(parent_category.name)) LIKE ?`, [`%${word}%`]);
-          });
-        });
-      }
+      applySearchCondition(builder, keywords, logic);
     })
     .count('products.id as count')
     .first();
@@ -249,21 +200,7 @@ export function findByCategoryId(categoryId, limit, offset, sort, currentUserId)
       // --------------------------
     )
     .modify((queryBuilder) => {
-      if (sort === 'price_asc') {
-        queryBuilder.orderBy('products.current_price', 'asc');
-      }
-      else if (sort === 'price_desc') {
-        queryBuilder.orderBy('products.current_price', 'desc');
-      }
-      else if (sort === 'newest') {
-        queryBuilder.orderBy('products.created_at', 'desc');
-      }
-      else if (sort === 'oldest') {
-        queryBuilder.orderBy('products.created_at', 'asc');
-      }
-      else {
-        queryBuilder.orderBy('products.created_at', 'desc');
-      }
+      applySorting(queryBuilder, sort, ['products.created_at', 'desc']);
     })
     .limit(limit)
     .offset(offset);
@@ -300,21 +237,7 @@ export function findByCategoryIds(categoryIds, limit, offset, sort, currentUserI
       db.raw('watchlists.product_id IS NOT NULL AS is_favorite')
     )
     .modify((queryBuilder) => {
-      if (sort === 'price_asc') {
-        queryBuilder.orderBy('products.current_price', 'asc');
-      }
-      else if (sort === 'price_desc') {
-        queryBuilder.orderBy('products.current_price', 'desc');
-      }
-      else if (sort === 'newest') {
-        queryBuilder.orderBy('products.created_at', 'desc');
-      }
-      else if (sort === 'oldest') {
-        queryBuilder.orderBy('products.created_at', 'asc');
-      }
-      else {
-        queryBuilder.orderBy('products.created_at', 'desc');
-      }
+      applySorting(queryBuilder, sort, ['products.created_at', 'desc']);
     })
     .limit(limit)
     .offset(offset);
