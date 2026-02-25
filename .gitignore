@@ -2,3 +2,5 @@
 src/.env
 .node_modules
 dist
+src/node_modules
+build
