@@ -29,60 +29,90 @@ export function findAll() {
     );
 }
 
-export async function findByProductIdForAdmin(productId, userId) {
-  // Chuyển sang async để xử lý dữ liệu trước khi trả về controller
-  const rows = await db('products')
-    // 1. Join lấy thông tin người đấu giá cao nhất (Giữ nguyên)
-    .leftJoin('users as bidder', 'products.highest_bidder_id', 'bidder.id')
+/**
+ * Hàm hợp nhất tìm chi tiết sản phẩm (thay thế 3 hàm findByProductId* cũ).
+ *
+ * @param {number} productId
+ * @param {object} [options]
+ * @param {number} [options.userId] - Nếu có, join watchlists để kiểm tra is_favorite
+ * @param {boolean} [options.includeSellerEmail] - Nếu true, select seller.email
+ * @param {boolean} [options.forAdmin] - Nếu true, select trực tiếp bidder name (không mask)
+ * @returns {object|null} Product object hoặc null
+ */
+export async function findProductDetail(productId, { userId, includeSellerEmail, forAdmin } = {}) {
+  let query = db('products')
     .leftJoin('users as seller', 'products.seller_id', 'seller.id')
-    // 2. Join lấy danh sách ảnh phụ (Giữ nguyên)
     .leftJoin('product_images', 'products.id', 'product_images.product_id')
-    .leftJoin('categories', 'products.category_id', 'categories.id')
-    // 3. Join lấy thông tin Watchlist (MỚI THÊM)
-    // Logic: Join vào bảng watchlist xem user hiện tại có lưu product này không
-    .leftJoin('watchlists', function() {
-        this.on('products.id', '=', 'watchlists.product_id')
-            .andOnVal('watchlists.user_id', '=', userId || -1); 
-            // Nếu userId null (chưa login) thì so sánh với -1 để không khớp
-    })
+    .leftJoin('categories', 'products.category_id', 'categories.id');
 
-    .where('products.id', productId)
-    .select(
-      'products.*',
-      'product_images.img_link', // Lấy link ảnh phụ để lát nữa gộp mảng
-      'bidder.fullname as highest_bidder_name',
-      'seller.fullname as seller_name',
-      'categories.name as category_name',
-      // Logic che tên người đấu giá (Giữ nguyên)
-      // Logic đếm số lượt bid (Giữ nguyên)
-      db.raw(`
-        (
-          SELECT COUNT(*) 
-          FROM bidding_history 
-          WHERE bidding_history.product_id = products.id
-        ) AS bid_count
-      `),
+  // Bidder join: admin thấy tên thật, user thường thấy tên che
+  if (forAdmin) {
+    query = query.leftJoin('users as bidder', 'products.highest_bidder_id', 'bidder.id');
+  } else {
+    query = query.leftJoin('users', 'products.highest_bidder_id', 'users.id');
+  }
 
-      // 4. Logic kiểm tra yêu thích (MỚI THÊM)
-      // Nếu cột product_id bên bảng watchlists có dữ liệu -> Đã like (True)
-      db.raw('watchlists.product_id IS NOT NULL AS is_favorite')
-    );
+  // Watchlist join: chỉ khi có userId
+  if (userId) {
+    query = query.leftJoin('watchlists', function() {
+      this.on('products.id', '=', 'watchlists.product_id')
+          .andOnVal('watchlists.user_id', '=', userId);
+    });
+  }
 
-  // --- PHẦN XỬ LÝ DỮ LIỆU (QUAN TRỌNG) ---
-  
-  // Nếu không tìm thấy sản phẩm nào
+  query = query.where('products.id', productId);
+
+  // --- Select columns ---
+  const selectColumns = [
+    'products.*',
+    'product_images.img_link',
+    'seller.fullname as seller_name',
+    'seller.created_at as seller_created_at',
+    'categories.name as category_name',
+    db.raw(`
+      (
+        SELECT COUNT(*) 
+        FROM bidding_history 
+        WHERE bidding_history.product_id = products.id
+      ) AS bid_count
+    `)
+  ];
+
+  if (forAdmin) {
+    selectColumns.push('bidder.fullname as highest_bidder_name');
+  } else {
+    selectColumns.push(db.raw(`mask_name_alternating(users.fullname) AS bidder_name`));
+    // Highest bidder info (tên thật + email, dùng cho email notification)
+    selectColumns.push('users.fullname as highest_bidder_name');
+    selectColumns.push('users.email as highest_bidder_email');
+  }
+
+  if (includeSellerEmail || forAdmin) {
+    selectColumns.push('seller.email as seller_email');
+  }
+
+  if (userId) {
+    selectColumns.push(db.raw('watchlists.product_id IS NOT NULL AS is_favorite'));
+  }
+
+  const rows = await query.select(...selectColumns);
+
   if (rows.length === 0) return null;
 
-  // SQL trả về nhiều dòng (do 1 sp có nhiều ảnh), ta lấy dòng đầu tiên làm thông tin chính
   const product = rows[0];
 
-  // Gom tất cả img_link của các dòng lại thành mảng sub_images
-  // Để phục vụ vòng lặp {{#each product.sub_images}} bên View
+  // Gom ảnh phụ thành mảng
   product.sub_images = rows
     .map(row => row.img_link)
-    .filter(link => link && link !== product.thumbnail); // Lọc bỏ ảnh null hoặc trùng thumbnail
+    .filter(link => link && link !== product.thumbnail);
 
   return product;
+}
+
+// --- Thin wrappers (backward-compatible, sẽ xóa sau khi migrate hết callers) ---
+
+export function findByProductIdForAdmin(productId, userId) {
+  return findProductDetail(productId, { userId, forAdmin: true });
 }
 
 export function findPage(limit, offset) {
@@ -292,27 +322,7 @@ export function findTopBids() {
 }
 
 export function findByProductId(productId) {
-  return db('products')
-    .leftJoin('users as highest_bidder', 'products.highest_bidder_id', 'highest_bidder.id')
-    .leftJoin('product_images', 'products.id', 'product_images.product_id')
-    .leftJoin('users as seller', 'products.seller_id', 'seller.id')
-    .leftJoin('categories', 'products.category_id', 'categories.id')
-    .where('products.id', productId)
-    .select(
-      'products.*',
-      'product_images.img_link',
-      'seller.fullname as seller_name',
-      'seller.created_at as seller_created_at',
-      'categories.name as category_name',
-      db.raw(`mask_name_alternating(highest_bidder.fullname) AS bidder_name`),
-      db.raw(`
-        (
-          SELECT COUNT(*) 
-          FROM bidding_history 
-          WHERE bidding_history.product_id = products.id
-        ) AS bid_count
-      `)
-    )
+  return findProductDetail(productId);
 }
 
 export function findRelatedProducts(productId) {
@@ -324,71 +334,8 @@ export function findRelatedProducts(productId) {
       .limit(5);
   } 
 
-export async function findByProductId2(productId, userId) {
-  // Chuyển sang async để xử lý dữ liệu trước khi trả về controller
-  const rows = await db('products')
-    // 1. Join lấy thông tin người đấu giá cao nhất (Giữ nguyên)
-    .leftJoin('users', 'products.highest_bidder_id', 'users.id')
-    
-    // 2. Join lấy danh sách ảnh phụ (Giữ nguyên)
-    .leftJoin('product_images', 'products.id', 'product_images.product_id')
-
-    // 3. Join lấy thông tin Watchlist (MỚI THÊM)
-    // Logic: Join vào bảng watchlist xem user hiện tại có lưu product này không
-    .leftJoin('watchlists', function() {
-        this.on('products.id', '=', 'watchlists.product_id')
-            .andOnVal('watchlists.user_id', '=', userId || -1); 
-            // Nếu userId null (chưa login) thì so sánh với -1 để không khớp
-    })
-    .leftJoin('users as seller', 'products.seller_id', 'seller.id')
-
-    .leftJoin('categories', 'products.category_id', 'categories.id')
-
-    .where('products.id', productId)
-    .select(
-      'products.*',
-      'product_images.img_link', // Lấy link ảnh phụ để lát nữa gộp mảng
-      'seller.fullname as seller_name',
-      'seller.email as seller_email',
-      'seller.created_at as seller_created_at',
-      'categories.name as category_name',
-
-      // Logic che tên người đấu giá (Giữ nguyên)
-      db.raw(`mask_name_alternating(users.fullname) AS bidder_name`),
-      
-      // Thông tin người đấu giá cao nhất (highest bidder)
-      'users.fullname as highest_bidder_name',
-      'users.email as highest_bidder_email',
-      
-      // Logic đếm số lượt bid (Giữ nguyên)
-      db.raw(`
-        (
-          SELECT COUNT(*) 
-          FROM bidding_history 
-          WHERE bidding_history.product_id = products.id
-        ) AS bid_count
-      `),
-
-      // 4. Logic kiểm tra yêu thích (MỚI THÊM)
-      // Nếu cột product_id bên bảng watchlists có dữ liệu -> Đã like (True)
-      db.raw('watchlists.product_id IS NOT NULL AS is_favorite')
-    );
-
-  // --- PHẦN XỬ LÝ DỮ LIỆU (QUAN TRỌNG) ---
-  
-  // Nếu không tìm thấy sản phẩm nào
-  if (rows.length === 0) return null;
-
-  // SQL trả về nhiều dòng (do 1 sp có nhiều ảnh), ta lấy dòng đầu tiên làm thông tin chính
-  const product = rows[0];
-
-  // Gom tất cả img_link của các dòng lại thành mảng sub_images
-  // Để phục vụ vòng lặp {{#each product.sub_images}} bên View
-  product.sub_images = rows
-    .map(row => row.img_link)
-    .filter(link => link && link !== product.thumbnail); // Lọc bỏ ảnh null hoặc trùng thumbnail
-
-  return product;
+export function findByProductId2(productId, userId) {
+  return findProductDetail(productId, { userId, includeSellerEmail: true });
 }
 
 export function addProduct(product) {
@@ -470,46 +417,9 @@ export function countExpiredProductsBySellerId(sellerId) {
     .first();
 }
 
-export async function getSellerStats(sellerId) {
-  const [total, active, sold, pending, expired, pendingRevenue, completedRevenue] = await Promise.all([
-    countProductsBySellerId(sellerId),
-    countActiveProductsBySellerId(sellerId),
-    countSoldProductsBySellerId(sellerId),
-    countPendingProductsBySellerId(sellerId),
-    countExpiredProductsBySellerId(sellerId),
-    // Pending Revenue: Sản phẩm hết hạn hoặc closed, có người thắng nhưng chưa thanh toán
-    db('products')
-      .where('seller_id', sellerId)
-      .where(function() {
-        this.where('end_at', '<=', new Date())
-          .orWhereNotNull('closed_at');
-      })
-      .whereNotNull('highest_bidder_id')
-      .whereNull('is_sold')
-      .sum('current_price as revenue')
-      .first(),
-    // Completed Revenue: Sản phẩm đã bán thành công
-    db('products')
-      .where('seller_id', sellerId)
-      .where('is_sold', true)
-      .sum('current_price as revenue')
-      .first()
-  ]);
-
-  const pendingRev = parseFloat(pendingRevenue.revenue) || 0;
-  const completedRev = parseFloat(completedRevenue.revenue) || 0;
-
-  return {
-    total_products: parseInt(total.count) || 0,
-    active_products: parseInt(active.count) || 0,
-    sold_products: parseInt(sold.count) || 0,
-    pending_products: parseInt(pending.count) || 0,
-    expired_products: parseInt(expired.count) || 0,
-    pending_revenue: pendingRev,
-    completed_revenue: completedRev,
-    total_revenue: pendingRev + completedRev
-  };
-}
+// DEPRECATED: Business logic đã chuyển sang services/product.service.js
+// Giữ lại wrapper để backward-compatible, sẽ xóa khi migrate hết callers.
+export { getSellerStats } from '../services/product.service.js';
 
 export function findAllProductsBySellerId(sellerId) {
   return db('products')
@@ -679,46 +589,8 @@ export async function getPendingProductsStats(sellerId) {
   };
 }
 
-export async function cancelProduct(productId, sellerId) {
-  // Get product to verify seller
-  const product = await db('products')
-    .where('id', productId)
-    .first();
-  
-  if (!product) {
-    throw new Error('Product not found');
-  }
-  
-  if (product.seller_id !== sellerId) {
-    throw new Error('Unauthorized');
-  }
-  
-  // Cancel any active orders for this product
-  const activeOrders = await db('orders')
-    .where('product_id', productId)
-    .whereNotIn('status', ['completed', 'cancelled']);
-  
-  // Cancel all active orders
-  for (let order of activeOrders) {
-    await db('orders')
-      .where('id', order.id)
-      .update({
-        status: 'cancelled',
-        cancelled_by: sellerId,
-        cancellation_reason: 'Seller cancelled the product',
-        cancelled_at: new Date()
-      });
-  }
-  
-  // Update product - mark as cancelled
-  await updateProduct(productId, {
-    is_sold: false,
-    closed_at: new Date()
-  });
-  
-  // Return product data for route to use
-  return product;
-}
+// DEPRECATED: Business logic đã chuyển sang services/product.service.js
+export { cancelProduct } from '../services/product.service.js';
 
 /**
  * Lấy các auction vừa kết thúc mà chưa gửi thông báo

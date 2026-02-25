@@ -17,6 +17,9 @@ import { startAuctionEndNotifier } from './scripts/auctionEndNotifier.js';
 // Import Routes
 import homeRouter from './routes/home.route.js';
 import productRouter from './routes/product.route.js';
+import biddingRouter from './routes/bidding.route.js';
+import orderRouter from './routes/order.route.js';
+import commentRouter from './routes/comment.route.js';
 import accountRouter from './routes/account.route.js';
 import adminCategoryRouter from './routes/admin/category.route.js';
 import adminUserRouter from './routes/admin/user.route.js';
@@ -195,6 +198,9 @@ app.get('/api/categories', async (req, res) => {
 // Các Route Client (Đặt cuối cùng để tránh override)
 app.use('/', homeRouter);
 app.use('/products', productRouter);
+app.use('/products', biddingRouter);
+app.use('/products', orderRouter);
+app.use('/products', commentRouter);
 app.use('/account', accountRouter);
 
 app.listen(PORT, function () {
